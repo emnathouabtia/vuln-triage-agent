@@ -5,7 +5,8 @@ import sys
 import streamlit as st
 
 sys.path.insert(0, os.path.dirname(__file__))
-from graph_agent import run  # noqa: E402
+from graph_agent import analyze, get_llm  # noqa: E402
+from knowledge_graph import ask_graph, critical_hosts, shared_vulnerable_software  # noqa: E402
 
 st.set_page_config(page_title="Vuln Triage Agent", layout="wide")
 st.title("Triage de vulnérabilités")
@@ -31,7 +32,30 @@ if st.button("Analyser", type="primary"):
         st.stop()
     source = uploaded.name if uploaded else "texte collé"
     with st.status("Analyse en cours…", expanded=True) as status:
-        report = run(scan_text, provider=provider, top_n=top_n, source=source, log=st.write)
+        report, kg = analyze(scan_text, provider=provider, top_n=top_n, source=source, log=st.write)
         status.update(label="Analyse terminée", state="complete")
+    st.session_state["report"], st.session_state["kg"] = report, kg
+
+if "report" in st.session_state:
+    report, kg = st.session_state["report"], st.session_state["kg"]
     st.markdown(report)
     st.download_button("Télécharger le rapport (.md)", report, file_name="rapport.md")
+
+    st.subheader("Graphe de connaissances")
+    st.caption(f"{len(kg)} triplets RDF : hôtes, services, logiciels et CVE.")
+    st.download_button("Télécharger le graphe (.ttl)", kg.serialize(format="turtle"), file_name="rapport.ttl")
+    col1, col2 = st.columns(2)
+    col1.write("Hôtes exposés à une CVE critique (CVSS ≥ 9)")
+    col1.dataframe(critical_hosts(kg))
+    col2.write("Logiciels vulnérables sur plusieurs hôtes")
+    col2.dataframe(shared_vulnerable_software(kg))
+
+    question = st.text_input("Poser une question sur le graphe",
+                             placeholder="Quels hôtes ont une faille critique sur le port 22 ?")
+    if question:
+        try:
+            sparql, rows = ask_graph(kg, question, get_llm(provider))
+            st.code(sparql, language="sparql")
+            st.dataframe(rows)
+        except Exception as e:
+            st.error(f"Requête impossible : {e}")
